@@ -1,0 +1,181 @@
+import os
+from fastapi import FastAPI, WebSocket, Request, BackgroundTasks, HTTPException
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
+import uvicorn
+from pydantic import BaseModel
+import httpx
+from dotenv import load_dotenv
+
+load_dotenv()
+
+app = FastAPI(title="Ayusync Voice Calling Agent")
+
+# Serve static files for the frontend
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
+@app.get("/")
+def read_root():
+    return FileResponse("static/index.html")
+
+# Create a simple connection manager for frontend logs
+class ConnectionManager:
+    def __init__(self):
+        self.active_connections: list[WebSocket] = []
+
+    async def connect(self, websocket: WebSocket):
+        await websocket.accept()
+        self.active_connections.append(websocket)
+
+    def disconnect(self, websocket: WebSocket):
+        if websocket in self.active_connections:
+            self.active_connections.remove(websocket)
+
+    async def broadcast(self, message: str):
+        for connection in self.active_connections:
+            try:
+                await connection.send_text(message)
+            except Exception:
+                pass
+
+manager = ConnectionManager()
+
+@app.websocket("/ws/frontend_logs")
+async def frontend_logs_endpoint(websocket: WebSocket):
+    await manager.connect(websocket)
+    try:
+        while True:
+            await websocket.receive_text()
+    except Exception:
+        manager.disconnect(websocket)
+
+class CallRequest(BaseModel):
+    phone: str
+    name: str
+
+@app.post("/api/call")
+async def initiate_outbound_call(request: CallRequest):
+    """
+    Initiates an outbound call to the patient via the Vobiz API.
+    """
+    vobiz_api_key = os.getenv("VOBIZ_API_KEY")
+    vobiz_account_id = os.getenv("VOBIZ_ACCOUNT_ID")
+    
+    if not vobiz_api_key or not vobiz_account_id:
+        raise HTTPException(status_code=500, detail="Vobiz API credentials are not set")
+    
+    # Normally we would use the exact Vobiz endpoint (e.g. /v1/calls or /v1/call/outbound)
+    # The answer_url needs to be the publicly accessible ngrok URL of this server
+    ngrok_url = os.getenv("NGROK_URL")
+    if not ngrok_url:
+        raise HTTPException(status_code=500, detail="NGROK_URL is not set in .env")
+        
+    answer_url = f"{ngrok_url.rstrip('/')}/webhook/vobiz/inbound"
+    
+    headers = {
+        "X-Auth-ID": vobiz_account_id,
+        "X-Auth-Token": vobiz_api_key,
+        "Content-Type": "application/json"
+    }
+    
+    vobiz_from_number = os.getenv("VOBIZ_FROM_NUMBER")
+    if not vobiz_from_number:
+        raise HTTPException(status_code=500, detail="VOBIZ_FROM_NUMBER is not set in .env")
+    
+    # Payload structure for Vobiz
+    payload = {
+        "to": request.phone,
+        "from": vobiz_from_number, 
+        "answer_url": answer_url,
+        "answer_method": "POST"
+    }
+    
+    # Execute the actual Vobiz API call
+    vobiz_endpoint = f"https://api.vobiz.ai/api/v1/Account/{vobiz_account_id}/Call/"
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(vobiz_endpoint, json=payload, headers=headers)
+            if response.status_code not in (200, 201, 202):
+                raise HTTPException(status_code=response.status_code, detail=response.text)
+    except Exception as e:
+        print(f"Failed to initiate Vobiz call: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to initiate Vobiz call: {e}")
+            
+    print(f"Initiated outbound call to {request.phone} for patient {request.name}")
+    return {"status": "success", "message": f"Calling {request.name} at {request.phone}"}
+
+from fastapi.responses import Response
+
+@app.post("/webhook/vobiz/inbound")
+async def vobiz_inbound(request: Request):
+    """
+    Webhook for handling inbound calls from Vobiz.
+    Vobiz will post call details here when the call is answered.
+    """
+    try:
+        body = await request.body()
+        print(f"Incoming call connected. Raw body: {body}")
+    except Exception as e:
+        print(f"Incoming call connected (could not read body: {e})")
+    
+    ngrok_url = os.getenv("NGROK_URL", "")
+    # Convert https:// to wss://
+    wss_url = ngrok_url.replace("https://", "wss://").replace("http://", "ws://") + "/ws/vobiz"
+    
+    # Return XML instructions to Vobiz to connect the audio stream
+    xml_content = f"""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Stream bidirectional="true" keepCallAlive="true">
+    {wss_url}
+  </Stream>
+  <Wait length="3600" />
+</Response>"""
+
+    return Response(content=xml_content, media_type="application/xml")
+
+from agent.orchestrator import VoiceOrchestrator
+
+@app.websocket("/ws/vobiz")
+async def websocket_endpoint(websocket: WebSocket):
+    """
+    WebSocket endpoint that Vobiz connects to for real-time bidirectional audio streaming.
+    """
+    await websocket.accept()
+    print("WebSocket connected to Vobiz")
+    
+    # We would normally extract the patient's name and ID from the WebSocket headers or URL params
+    # For now, we will use a dummy name
+    patient_name = "Ramesh Kumar"
+    
+    orchestrator = VoiceOrchestrator(websocket, patient_name=patient_name, manager=manager)
+    await orchestrator.start()
+    
+    try:
+        while True:
+            # Receive text frame from Vobiz (Plivo/Vobiz sends JSON)
+            message = await websocket.receive_text()
+            import json, base64
+            try:
+                data = json.loads(message)
+                event = data.get("event")
+                if event == "media":
+                    # Plivo sends audio payload in base64
+                    payload = data.get("media", {}).get("payload")
+                    if payload:
+                        audio_bytes = base64.b64decode(payload)
+                        await orchestrator.process_inbound_audio(audio_bytes)
+                elif event == "start":
+                    print(f"Stream started: {data}")
+                elif event == "stop":
+                    print("Stream stopped")
+            except Exception as parse_e:
+                # Fallback if they actually send raw bytes somehow
+                pass
+    except Exception as e:
+        print(f"WebSocket Error: {e}")
+    finally:
+        await orchestrator.stop()
+        print("WebSocket disconnected")
+
+if __name__ == "__main__":
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
