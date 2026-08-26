@@ -11,6 +11,10 @@ load_dotenv()
 
 app = FastAPI(title="Ayusync Voice Calling Agent")
 
+import mimetypes
+mimetypes.add_type('application/javascript', '.js')
+mimetypes.add_type('text/css', '.css')
+
 # Serve static files for the frontend
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
@@ -52,6 +56,8 @@ async def frontend_logs_endpoint(websocket: WebSocket):
 class CallRequest(BaseModel):
     phone: str
     name: str
+    call_reason: str = "general"
+    agent_instruction: str = "Perform a general health checkup and ask how they are feeling."
 
 @app.post("/api/call")
 async def initiate_outbound_call(request: CallRequest):
@@ -70,7 +76,8 @@ async def initiate_outbound_call(request: CallRequest):
     if not ngrok_url:
         raise HTTPException(status_code=500, detail="NGROK_URL is not set in .env")
         
-    answer_url = f"{ngrok_url.rstrip('/')}/webhook/vobiz/inbound"
+    import urllib.parse
+    answer_url = f"{ngrok_url.rstrip('/')}/webhook/vobiz/inbound?name={urllib.parse.quote(request.name)}&instruction={urllib.parse.quote(request.agent_instruction)}"
     
     headers = {
         "X-Auth-ID": vobiz_account_id,
@@ -117,10 +124,14 @@ async def vobiz_inbound(request: Request):
         print(f"Incoming call connected. Raw body: {body}")
     except Exception as e:
         print(f"Incoming call connected (could not read body: {e})")
+        
+    name = request.query_params.get("name", "Unknown Patient")
+    instruction = request.query_params.get("instruction", "Perform a general health checkup.")
     
     ngrok_url = os.getenv("NGROK_URL", "")
     # Convert https:// to wss://
-    wss_url = ngrok_url.replace("https://", "wss://").replace("http://", "ws://") + "/ws/vobiz"
+    import urllib.parse
+    wss_url = ngrok_url.replace("https://", "wss://").replace("http://", "ws://") + f"/ws/vobiz?name={urllib.parse.quote(name)}&instruction={urllib.parse.quote(instruction)}"
     
     # Return XML instructions to Vobiz to connect the audio stream
     xml_content = f"""<?xml version="1.0" encoding="UTF-8"?>
@@ -136,18 +147,14 @@ async def vobiz_inbound(request: Request):
 from agent.orchestrator import VoiceOrchestrator
 
 @app.websocket("/ws/vobiz")
-async def websocket_endpoint(websocket: WebSocket):
+async def websocket_endpoint(websocket: WebSocket, name: str = "Unknown Patient", instruction: str = "Perform a general health checkup."):
     """
     WebSocket endpoint that Vobiz connects to for real-time bidirectional audio streaming.
     """
     await websocket.accept()
-    print("WebSocket connected to Vobiz")
+    print(f"WebSocket connected to Vobiz for patient: {name} with instruction: {instruction}")
     
-    # We would normally extract the patient's name and ID from the WebSocket headers or URL params
-    # For now, we will use a dummy name
-    patient_name = "Ramesh Kumar"
-    
-    orchestrator = VoiceOrchestrator(websocket, patient_name=patient_name, manager=manager)
+    orchestrator = VoiceOrchestrator(websocket, patient_name=name, agent_instruction=instruction, manager=manager)
     await orchestrator.start()
     
     try:

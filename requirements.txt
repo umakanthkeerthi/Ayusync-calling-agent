@@ -8,3 +8,5 @@ pydantic
 langchain
 langgraph
 langchain-groq
+edge-tts
+pydub

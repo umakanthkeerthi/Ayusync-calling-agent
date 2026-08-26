@@ -9,15 +9,17 @@ load_dotenv()
 DEEPGRAM_API_KEY = os.getenv("DEEPGRAM_API_KEY")
 
 class DeepgramSTT:
-    def __init__(self, on_transcript_callback):
+    def __init__(self, on_transcript_callback, on_speech_started_callback=None):
         self.ws = None
         self.on_transcript_callback = on_transcript_callback
+        self.on_speech_started_callback = on_speech_started_callback
         self.running = False
         self.receive_task = None
         
     async def start(self):
         """Starts the Deepgram Live Transcription connection."""
-        url = "wss://api.deepgram.com/v1/listen?model=nova-2&smart_format=true&encoding=linear16&sample_rate=8000&channels=1&interim_results=true&endpointing=300"
+        # Added vad_events=true for barge-in, changed model to nova-2-phonecall, and endpointing to 500
+        url = "wss://api.deepgram.com/v1/listen?model=nova-2-phonecall&smart_format=true&encoding=linear16&sample_rate=8000&channels=1&interim_results=true&endpointing=500&vad_events=true"
         headers = {
             "Authorization": f"Token {DEEPGRAM_API_KEY}"
         }
@@ -26,6 +28,8 @@ class DeepgramSTT:
         self.running = True
         self.receive_task = asyncio.create_task(self._receive_loop())
         print("Deepgram STT connection started.")
+
+        self.barge_in_fired = False
 
     async def _receive_loop(self):
         try:
@@ -38,9 +42,18 @@ class DeepgramSTT:
                     is_final = data.get("is_final", False)
                     alternatives = data.get("channel", {}).get("alternatives", [])
                     if alternatives:
-                        transcript = alternatives[0].get("transcript", "")
+                        transcript = alternatives[0].get("transcript", "").strip()
+                        # Interim results barge-in: Only interrupt if Deepgram detects actual WORDS, not just noise!
+                        if transcript and not is_final and len(transcript.strip()) >= 3 and not self.barge_in_fired:
+                            self.barge_in_fired = True
+                            if self.on_speech_started_callback:
+                                await self.on_speech_started_callback()
+                                
+                        # Final transcript
                         if transcript and is_final:
-                            await self.on_transcript_callback(transcript)
+                            self.barge_in_fired = False # Reset for the next utterance
+                            # Launch the orchestrator's processing in the background so it doesn't block the STT listening loop!
+                            asyncio.create_task(self.on_transcript_callback(transcript))
         except Exception as e:
             if self.running:
                 print(f"Deepgram STT Error: {e}")

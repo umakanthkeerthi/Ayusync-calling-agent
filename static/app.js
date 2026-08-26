@@ -23,6 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
         const phone = document.getElementById('phone').value;
         const name = document.getElementById('name').value;
+        const instruction = document.getElementById('instruction').value;
 
         // Set Loading State
         callBtn.disabled = true;
@@ -36,7 +37,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 headers: {
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ phone, name })
+                body: JSON.stringify({ 
+                    phone, 
+                    name, 
+                    agent_instruction: instruction || "Perform a general health checkup and ask how they are feeling."
+                })
             });
 
             const data = await response.json();
