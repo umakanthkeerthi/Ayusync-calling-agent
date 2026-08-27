@@ -17,6 +17,7 @@ Triggers a new outbound voice call via Vobiz. The voice agent will connect to th
 
 ### Headers
 - `Content-Type: application/json`
+- `Authorization: Bearer <AYUSYNC_API_KEY>` (Required for security)
 
 ### Request Body (JSON)
 
@@ -32,6 +33,7 @@ Triggers a new outbound voice call via Vobiz. The voice agent will connect to th
 ```bash
 curl -X POST https://ayusync.toplabs.in/api/call \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ayusync_admin_123" \
   -d '{
     "phone": "+919876543210",
     "name": "Ramesh Kumar",

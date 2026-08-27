@@ -21,6 +21,7 @@ document.addEventListener('DOMContentLoaded', () => {
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         
+        const apiKey = document.getElementById('apiKey').value;
         const phone = document.getElementById('phone').value;
         const name = document.getElementById('name').value;
         const instruction = document.getElementById('instruction').value;
@@ -35,7 +36,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const response = await fetch('/api/call', {
                 method: 'POST',
                 headers: {
-                    'Content-Type': 'application/json'
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${apiKey}`
                 },
                 body: JSON.stringify({ 
                     phone, 

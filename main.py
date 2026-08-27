@@ -59,8 +59,23 @@ class CallRequest(BaseModel):
     call_reason: str = "general"
     agent_instruction: str = "Perform a general health checkup and ask how they are feeling."
 
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi import Security, Depends
+import secrets
+
+security = HTTPBearer()
+
+def verify_api_key(credentials: HTTPAuthorizationCredentials = Security(security)):
+    expected_key = os.getenv("AYUSYNC_API_KEY")
+    if not expected_key:
+        raise HTTPException(status_code=500, detail="AYUSYNC_API_KEY is not configured on the server")
+        
+    if not secrets.compare_digest(credentials.credentials, expected_key):
+        raise HTTPException(status_code=401, detail="Invalid API Key")
+    return credentials.credentials
+
 @app.post("/api/call")
-async def initiate_outbound_call(request: CallRequest):
+async def initiate_outbound_call(request: CallRequest, api_key: str = Depends(verify_api_key)):
     """
     Initiates an outbound call to the patient via the Vobiz API.
     """
