@@ -133,11 +133,14 @@ async def vobiz_inbound(request: Request):
     import urllib.parse
     wss_url = ngrok_url.replace("https://", "wss://").replace("http://", "ws://") + f"/ws/vobiz?name={urllib.parse.quote(name)}&instruction={urllib.parse.quote(instruction)}"
     
+    # Escape ampersands for valid XML
+    wss_url_xml = wss_url.replace("&", "&amp;")
+    
     # Return XML instructions to Vobiz to connect the audio stream
     xml_content = f"""<?xml version="1.0" encoding="UTF-8"?>
 <Response>
   <Stream bidirectional="true" keepCallAlive="true">
-    {wss_url}
+    {wss_url_xml}
   </Stream>
   <Wait length="3600" />
 </Response>"""
