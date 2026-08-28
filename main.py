@@ -58,6 +58,7 @@ class CallRequest(BaseModel):
     name: str
     call_reason: str = "general"
     agent_instruction: str = "Perform a general health checkup and ask how they are feeling."
+    callback_url: str | None = None
 
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi import Security, Depends
@@ -85,14 +86,15 @@ async def initiate_outbound_call(request: CallRequest, api_key: str = Depends(ve
     if not vobiz_api_key or not vobiz_account_id:
         raise HTTPException(status_code=500, detail="Vobiz API credentials are not set")
     
-    # Normally we would use the exact Vobiz endpoint (e.g. /v1/calls or /v1/call/outbound)
-    # The answer_url needs to be the publicly accessible ngrok URL of this server
-    ngrok_url = os.getenv("NGROK_URL")
-    if not ngrok_url:
-        raise HTTPException(status_code=500, detail="NGROK_URL is not set in .env")
+    # The answer_url needs to be the publicly accessible URL of this server
+    base_url = os.getenv("BASE_URL")
+    if not base_url:
+        raise HTTPException(status_code=500, detail="BASE_URL is not set in .env")
         
     import urllib.parse
-    answer_url = f"{ngrok_url.rstrip('/')}/webhook/vobiz/inbound?name={urllib.parse.quote(request.name)}&instruction={urllib.parse.quote(request.agent_instruction)}"
+    answer_url = f"{base_url.rstrip('/')}/webhook/vobiz/inbound?name={urllib.parse.quote(request.name)}&instruction={urllib.parse.quote(request.agent_instruction)}"
+    if request.callback_url:
+        answer_url += f"&callback_url={urllib.parse.quote(request.callback_url)}"
     
     headers = {
         "X-Auth-ID": vobiz_account_id,
@@ -142,11 +144,14 @@ async def vobiz_inbound(request: Request):
         
     name = request.query_params.get("name", "Unknown Patient")
     instruction = request.query_params.get("instruction", "Perform a general health checkup.")
+    callback_url = request.query_params.get("callback_url", None)
     
-    ngrok_url = os.getenv("NGROK_URL", "")
+    base_url = os.getenv("BASE_URL", "")
     # Convert https:// to wss://
     import urllib.parse
-    wss_url = ngrok_url.replace("https://", "wss://").replace("http://", "ws://") + f"/ws/vobiz?name={urllib.parse.quote(name)}&instruction={urllib.parse.quote(instruction)}"
+    wss_url = base_url.replace("https://", "wss://").replace("http://", "ws://") + f"/ws/vobiz?name={urllib.parse.quote(name)}&instruction={urllib.parse.quote(instruction)}"
+    if callback_url:
+        wss_url += f"&callback_url={urllib.parse.quote(callback_url)}"
     
     # Escape ampersands for valid XML
     wss_url_xml = wss_url.replace("&", "&amp;")
@@ -165,14 +170,14 @@ async def vobiz_inbound(request: Request):
 from agent.orchestrator import VoiceOrchestrator
 
 @app.websocket("/ws/vobiz")
-async def websocket_endpoint(websocket: WebSocket, name: str = "Unknown Patient", instruction: str = "Perform a general health checkup."):
+async def websocket_endpoint(websocket: WebSocket, name: str = "Unknown Patient", instruction: str = "Perform a general health checkup.", callback_url: str = None):
     """
     WebSocket endpoint that Vobiz connects to for real-time bidirectional audio streaming.
     """
     await websocket.accept()
     print(f"WebSocket connected to Vobiz for patient: {name} with instruction: {instruction}")
     
-    orchestrator = VoiceOrchestrator(websocket, patient_name=name, agent_instruction=instruction, manager=manager)
+    orchestrator = VoiceOrchestrator(websocket, patient_name=name, agent_instruction=instruction, manager=manager, callback_url=callback_url)
     await orchestrator.start()
     
     try:

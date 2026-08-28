@@ -27,6 +27,28 @@ Triggers a new outbound voice call via Vobiz. The voice agent will connect to th
 | `name` | `string` | **Yes** | - | The patient's full name. The AI uses this to personalize the greeting. |
 | `call_reason` | `string` | No | `"general"` | An internal category identifier for the call (e.g., `"medication_reminder"`, `"appointment_followup"`). |
 | `agent_instruction` | `string` | No | `"Perform a general health checkup and ask how they are feeling."` | **Critical:** The dynamic instruction injected directly into the LLM's system prompt. This dictates exactly what the AI will discuss with the patient. |
+| `callback_url` | `string` | No | - | A webhook URL where the call summary and transcript will be POSTed upon completion. |
+
+### Webhook Response (if callback_url is provided)
+When the call completes, a `POST` request will be sent to the provided `callback_url` with the following JSON payload:
+
+```json
+{
+  "patient_name": "John Doe",
+  "status": "completed",
+  "summary": "Patient reported no pain, but slight redness at the incision site.",
+  "transcript": [
+    {
+      "speaker": "Ayusync",
+      "text": "Hello John..."
+    },
+    {
+      "speaker": "Patient",
+      "text": "It's a little bit red..."
+    }
+  ]
+}
+```
 
 ### Example Request
 

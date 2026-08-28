@@ -7,11 +7,12 @@ from .tts import EdgeTTS
 from .graph import app as langgraph_app
 
 class VoiceOrchestrator:
-    def __init__(self, websocket: WebSocket, patient_name: str, agent_instruction: str = "Perform a general health checkup.", patient_id: str = "unknown", manager=None):
+    def __init__(self, websocket: WebSocket, patient_name: str, agent_instruction: str = "Perform a general health checkup.", patient_id: str = "unknown", manager=None, callback_url: str = None):
         self.websocket = websocket
         self.patient_name = patient_name
         self.agent_instruction = agent_instruction
         self.manager = manager
+        self.callback_url = callback_url
         self.tts = EdgeTTS()
         self.is_interrupted = False
         self.stt = DeepgramSTT(self.on_transcript, self.on_speech_started)
@@ -142,5 +143,38 @@ class VoiceOrchestrator:
             await self.websocket.send_text(json.dumps(payload))
             
     async def stop(self):
-        """Stops the STT connection."""
+        """Stops the STT connection and triggers the webhook."""
         await self.stt.stop()
+        
+        if self.callback_url and self.state["messages"]:
+            await self.log_to_frontend(f"System: Generating call summary for webhook...")
+            
+            # Generate transcript string
+            transcript_lines = []
+            for msg in self.state["messages"]:
+                if isinstance(msg, HumanMessage):
+                    transcript_lines.append(f"{self.patient_name}: {msg.content}")
+                elif isinstance(msg, AIMessage):
+                    transcript_lines.append(f"Ayusync: {msg.content}")
+            
+            transcript_text = "\n".join(transcript_lines)
+            
+            # Generate summary
+            from .llm import generate_call_summary
+            try:
+                summary = await generate_call_summary(transcript_text)
+                
+                payload = {
+                    "patient_name": self.patient_name,
+                    "status": "completed",
+                    "summary": summary,
+                    "transcript": [{"speaker": "Patient" if isinstance(m, HumanMessage) else "Ayusync", "text": m.content} for m in self.state["messages"]]
+                }
+                
+                import httpx
+                async with httpx.AsyncClient() as client:
+                    await client.post(self.callback_url, json=payload, timeout=10.0)
+                await self.log_to_frontend(f"System: Successfully sent call summary to webhook {self.callback_url}")
+            except Exception as e:
+                await self.log_to_frontend(f"System: Failed to send webhook to {self.callback_url}: {e}")
+

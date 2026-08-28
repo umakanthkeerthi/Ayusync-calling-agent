@@ -64,3 +64,14 @@ async def generate_response_stream(patient_name: str, state: str, history: list,
     async for chunk in llm.astream(messages):
         if chunk.content:
             yield chunk.content
+
+async def generate_call_summary(transcript: str) -> str:
+    """
+    Generates a brief summary of the completed call.
+    """
+    from langchain_core.messages import HumanMessage
+    sys_prompt = SystemMessage(content="You are an AI tasked with summarizing a medical checkup phone call between an AI agent (Ayusync) and a patient. Provide a concise, 2-3 sentence summary of the patient's status and any symptoms reported. Do not use markdown.")
+    messages = [sys_prompt, HumanMessage(content=f"Transcript:\n{transcript}")]
+    
+    response = await llm.ainvoke(messages)
+    return response.content
