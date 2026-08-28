@@ -60,7 +60,8 @@ curl -X POST https://ayusync.toplabs.in/api/call \
     "phone": "+919876543210",
     "name": "Ramesh Kumar",
     "call_reason": "medication_reminder",
-    "agent_instruction": "Remind the patient to take their Paracetamol 500mg after dinner tonight. Also ask if their fever has reduced since yesterday."
+    "agent_instruction": "Remind the patient to take their Paracetamol 500mg after dinner tonight. Also ask if their fever has reduced since yesterday.",
+    "callback_url": "https://hospital.com/api/save-call-result"
   }'
 ```
 
@@ -82,6 +83,7 @@ curl -X POST https://ayusync.toplabs.in/api/call \
 ## Telephony Architecture (Internal)
 The system utilizes Vobiz (a Plivo wrapper) for telephony.
 1. When `/api/call` is triggered, the FastAPI server requests Vobiz to dial the `phone` number.
-2. The server passes an `answer_url` webhook (`/webhook/vobiz/inbound`) to Vobiz containing the `name` and `agent_instruction` context parameters.
+2. The server passes an `answer_url` webhook (`/webhook/vobiz/inbound`) to Vobiz containing the `name`, `agent_instruction`, and `callback_url` context parameters.
 3. When the patient answers, Vobiz hits the webhook, which returns an XML response instructing Vobiz to open a bidirectional audio stream.
 4. Vobiz connects to the `/ws/vobiz` WebSocket endpoint on the FastAPI server, streaming the audio while maintaining the context of the specific patient and instruction.
+5. Upon call disconnection, the server formats the transcript, requests a summary from the LLM, and POSTs the result to the `callback_url` (if provided).
