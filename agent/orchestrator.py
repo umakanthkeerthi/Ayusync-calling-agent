@@ -7,12 +7,14 @@ from .tts import EdgeTTS
 from .graph import app as langgraph_app
 
 class VoiceOrchestrator:
-    def __init__(self, websocket: WebSocket, patient_name: str, agent_instruction: str = "Perform a general health checkup.", patient_id: str = "unknown", manager=None, callback_url: str = None):
+    def __init__(self, websocket: WebSocket, patient_name: str, agent_instruction: str = "Perform a general health checkup.", patient_id: str = "unknown", manager=None, callback_url: str = None, call_id: str = None, active_calls: dict = None):
         self.websocket = websocket
         self.patient_name = patient_name
         self.agent_instruction = agent_instruction
         self.manager = manager
         self.callback_url = callback_url
+        self.call_id = call_id
+        self.active_calls = active_calls
         self.tts = EdgeTTS()
         self.is_interrupted = False
         self.stt = DeepgramSTT(self.on_transcript, self.on_speech_started)
@@ -146,8 +148,8 @@ class VoiceOrchestrator:
         """Stops the STT connection and triggers the webhook."""
         await self.stt.stop()
         
-        if self.callback_url and self.state["messages"]:
-            await self.log_to_frontend(f"System: Generating call summary for webhook...")
+        if (self.callback_url or (self.call_id and self.active_calls is not None)) and self.state["messages"]:
+            await self.log_to_frontend(f"System: Generating call summary...")
             
             # Generate transcript string
             transcript_lines = []
@@ -171,10 +173,16 @@ class VoiceOrchestrator:
                     "transcript": [{"speaker": "Patient" if isinstance(m, HumanMessage) else "Ayusync", "text": m.content} for m in self.state["messages"]]
                 }
                 
-                import httpx
-                async with httpx.AsyncClient() as client:
-                    await client.post(self.callback_url, json=payload, timeout=10.0)
-                await self.log_to_frontend(f"System: Successfully sent call summary to webhook {self.callback_url}")
+                if self.call_id and self.active_calls is not None and self.call_id in self.active_calls:
+                    if not self.active_calls[self.call_id].done():
+                        self.active_calls[self.call_id].set_result(payload)
+                    await self.log_to_frontend(f"System: Successfully resolved API Future for call_id {self.call_id}")
+
+                if self.callback_url:
+                    import httpx
+                    async with httpx.AsyncClient() as client:
+                        await client.post(self.callback_url, json=payload, timeout=10.0)
+                    await self.log_to_frontend(f"System: Successfully sent call summary to webhook {self.callback_url}")
             except Exception as e:
-                await self.log_to_frontend(f"System: Failed to send webhook to {self.callback_url}: {e}")
+                await self.log_to_frontend(f"System: Failed to generate summary or send webhook: {e}")
 

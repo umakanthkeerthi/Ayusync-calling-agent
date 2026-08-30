@@ -1,4 +1,6 @@
 import os
+import uuid
+import asyncio
 from fastapi import FastAPI, WebSocket, Request, BackgroundTasks, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -10,6 +12,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 app = FastAPI(title="Ayusync Voice Calling Agent")
+active_calls: dict[str, asyncio.Future] = {}
 
 import mimetypes
 mimetypes.add_type('application/javascript', '.js')
@@ -92,7 +95,10 @@ async def initiate_outbound_call(request: CallRequest, api_key: str = Depends(ve
         raise HTTPException(status_code=500, detail="BASE_URL is not set in .env")
         
     import urllib.parse
-    answer_url = f"{base_url.rstrip('/')}/webhook/vobiz/inbound?name={urllib.parse.quote(request.name)}&instruction={urllib.parse.quote(request.agent_instruction)}"
+    call_id = str(uuid.uuid4())
+    active_calls[call_id] = asyncio.Future()
+    
+    answer_url = f"{base_url.rstrip('/')}/webhook/vobiz/inbound?name={urllib.parse.quote(request.name)}&instruction={urllib.parse.quote(request.agent_instruction)}&call_id={urllib.parse.quote(call_id)}"
     if request.callback_url:
         answer_url += f"&callback_url={urllib.parse.quote(request.callback_url)}"
     
@@ -122,11 +128,20 @@ async def initiate_outbound_call(request: CallRequest, api_key: str = Depends(ve
             if response.status_code not in (200, 201, 202):
                 raise HTTPException(status_code=response.status_code, detail=response.text)
     except Exception as e:
+        active_calls.pop(call_id, None)
         print(f"Failed to initiate Vobiz call: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to initiate Vobiz call: {e}")
             
     print(f"Initiated outbound call to {request.phone} for patient {request.name}")
-    return {"status": "success", "message": f"Calling {request.name} at {request.phone}"}
+    
+    try:
+        # Wait for the call to finish and the Future to be resolved
+        result = await active_calls[call_id]
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error waiting for call completion: {e}")
+    finally:
+        active_calls.pop(call_id, None)
 
 from fastapi.responses import Response
 
@@ -145,6 +160,7 @@ async def vobiz_inbound(request: Request):
     name = request.query_params.get("name", "Unknown Patient")
     instruction = request.query_params.get("instruction", "Perform a general health checkup.")
     callback_url = request.query_params.get("callback_url", None)
+    call_id = request.query_params.get("call_id", None)
     
     base_url = os.getenv("BASE_URL", "")
     # Convert https:// to wss://
@@ -152,6 +168,8 @@ async def vobiz_inbound(request: Request):
     wss_url = base_url.replace("https://", "wss://").replace("http://", "ws://") + f"/ws/vobiz?name={urllib.parse.quote(name)}&instruction={urllib.parse.quote(instruction)}"
     if callback_url:
         wss_url += f"&callback_url={urllib.parse.quote(callback_url)}"
+    if call_id:
+        wss_url += f"&call_id={urllib.parse.quote(call_id)}"
     
     # Escape ampersands for valid XML
     wss_url_xml = wss_url.replace("&", "&amp;")
@@ -170,14 +188,14 @@ async def vobiz_inbound(request: Request):
 from agent.orchestrator import VoiceOrchestrator
 
 @app.websocket("/ws/vobiz")
-async def websocket_endpoint(websocket: WebSocket, name: str = "Unknown Patient", instruction: str = "Perform a general health checkup.", callback_url: str = None):
+async def websocket_endpoint(websocket: WebSocket, name: str = "Unknown Patient", instruction: str = "Perform a general health checkup.", callback_url: str = None, call_id: str = None):
     """
     WebSocket endpoint that Vobiz connects to for real-time bidirectional audio streaming.
     """
     await websocket.accept()
     print(f"WebSocket connected to Vobiz for patient: {name} with instruction: {instruction}")
     
-    orchestrator = VoiceOrchestrator(websocket, patient_name=name, agent_instruction=instruction, manager=manager, callback_url=callback_url)
+    orchestrator = VoiceOrchestrator(websocket, patient_name=name, agent_instruction=instruction, manager=manager, callback_url=callback_url, call_id=call_id, active_calls=active_calls)
     await orchestrator.start()
     
     try:
